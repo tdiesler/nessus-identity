@@ -10,7 +10,9 @@ import io.ktor.http.*
 import io.nessus.identity.types.AuthorizationRequestV0
 import io.nessus.identity.types.TokenRequest
 import io.nessus.identity.types.TokenResponse
+import io.nessus.identity.utils.HttpStatusException
 import io.nessus.identity.utils.http
+import io.nessus.identity.utils.httpApiError
 import kotlinx.serialization.json.*
 
 class OAuthClient {
@@ -62,8 +64,16 @@ class OAuthClient {
                 authParams.forEach { (k, vals) -> append(k, vals.first()) }
             }.formUrlEncode())
         }
-        val authRes = handleApiResponse(res) as TokenResponse
-        return authRes
+        return try {
+            handleApiResponse(res) as TokenResponse
+        } catch (ex: HttpStatusException) {
+            // Re-wrap with endpoint context while keeping status and original cause.
+            throw HttpStatusException(
+                ex.status,
+                "Token request failed for $endpointUrl: ${ex.message}",
+                ex
+            )
+        }
     }
 
     companion object {
@@ -90,7 +100,12 @@ class OAuthClient {
                 }
                 return resVal
             }
-            error("APIError[code=${res.status.value}, message=${res.bodyAsText()}]")
+            // Prefer HttpStatusException over error() so HTTP status and any
+            // wrapped cause stay available to callers (Console StatusPages, etc.).
+            httpApiError(
+                res.status,
+                "APIError[code=${res.status.value}, message=${res.bodyAsText()}]"
+            )
         }
 
         fun getContentType(res: HttpResponse): ContentType? {

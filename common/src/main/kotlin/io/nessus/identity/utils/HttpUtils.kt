@@ -42,16 +42,33 @@ fun getAuthCodeFromRedirectUrl(redirectUrl: String): String {
     if (error != null) {
         val errorMessage = authCodeUrl.parameters["error_description"]
             ?.let { urlDecode(it) }
-        error("Authentication Error: $errorMessage")
+        throw HttpStatusException(
+            HttpStatusCode.Unauthorized,
+            "Authentication Error: $errorMessage"
+        )
     }
-    val authCode = authCodeUrl.parameters["code"] ?: error("No authorization code")
+    val authCode = authCodeUrl.parameters["code"]
+        ?: throw HttpStatusException(HttpStatusCode.BadRequest, "No authorization code")
     return authCode
 }
 
-class HttpStatusException(val status: HttpStatusCode, override val message: String) : RuntimeException(message) {
+/**
+ * HTTP/API failure that preserves status and an optional cause so caller context
+ * is not swallowed when wrapping remote errors.
+ */
+class HttpStatusException(
+    val status: HttpStatusCode,
+    override val message: String,
+    cause: Throwable? = null,
+) : RuntimeException(message, cause) {
     override fun toString(): String {
         val s = "${javaClass.getName()}[code=$status]"
         return if (message.isNotBlank()) "$s: $message" else s
     }
+}
+
+/** Non-inline throw helper so stack frames of the caller remain visible. */
+fun httpApiError(status: HttpStatusCode, message: String, cause: Throwable? = null): Nothing {
+    throw HttpStatusException(status, message, cause)
 }
 
