@@ -42,16 +42,70 @@ fun getAuthCodeFromRedirectUrl(redirectUrl: String): String {
     if (error != null) {
         val errorMessage = authCodeUrl.parameters["error_description"]
             ?.let { urlDecode(it) }
-        error("Authentication Error: $errorMessage")
+        throw HttpStatusException(
+            HttpStatusCode.Unauthorized,
+            "Authentication Error: $errorMessage"
+        )
     }
-    val authCode = authCodeUrl.parameters["code"] ?: error("No authorization code")
+    val authCode = authCodeUrl.parameters["code"]
+        ?: throw HttpStatusException(HttpStatusCode.BadRequest, "No authorization code")
     return authCode
 }
 
-class HttpStatusException(val status: HttpStatusCode, override val message: String) : RuntimeException(message) {
-    override fun toString(): String {
-        val s = "${javaClass.getName()}[code=$status]"
-        return if (message.isNotBlank()) "$s: $message" else s
+/**
+ * HTTP/API failure that preserves status and an optional cause so caller context
+ * is not swallowed when wrapping remote errors.
+ */
+class HttpStatusException : RuntimeException {
+    val status: HttpStatusCode
+
+    constructor(status: HttpStatusCode, message: String) : super(message) {
+        this.status = status
     }
+
+    constructor(status: HttpStatusCode, message: String, cause: Throwable?) : super(message, cause) {
+        this.status = status
+    }
+
+    /** Recovery-friendly copy constructor for kotlinx.coroutines stacktrace recovery. */
+    constructor(message: String, cause: Throwable?) : this(
+        status = (cause as? HttpStatusException)?.status ?: HttpStatusCode.InternalServerError,
+        message = message,
+        cause = cause,
+    )
+
+    override fun toString(): String {
+        val s = "${javaClass.name}[code=$status]"
+        val msg = message
+        return if (!msg.isNullOrBlank()) "$s: $msg" else s
+    }
+}
+
+/**
+ * Capture a stack trace at the current call site so it can be attached after a
+ * suspend point (where [Throwable.fillInStackTrace] would otherwise only show
+ * the resumed continuation — e.g. stacks that stop at sendTokenRequest).
+ */
+fun captureCallerContext(label: String = "Caller context"): Throwable = Throwable(label)
+
+/**
+ * Prefer [cause] when this throwable has none, otherwise attach as suppressed.
+ * Keeps pre-suspend caller frames visible when wrapping HTTP/API failures.
+ */
+fun <T : Throwable> T.withCallerContext(caller: Throwable): T = apply {
+    if (cause == null) {
+        try {
+            initCause(caller)
+        } catch (_: IllegalStateException) {
+            if (suppressed.none { it === caller }) addSuppressed(caller)
+        }
+    } else if (this !== caller && cause !== caller && suppressed.none { it === caller }) {
+        addSuppressed(caller)
+    }
+}
+
+/** Non-inline throw helper so stack frames of the caller remain visible. */
+fun httpApiError(status: HttpStatusCode, message: String, cause: Throwable? = null): Nothing {
+    throw HttpStatusException(status, message, cause)
 }
 

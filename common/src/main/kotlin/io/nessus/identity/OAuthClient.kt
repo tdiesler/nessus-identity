@@ -10,7 +10,11 @@ import io.ktor.http.*
 import io.nessus.identity.types.AuthorizationRequestV0
 import io.nessus.identity.types.TokenRequest
 import io.nessus.identity.types.TokenResponse
+import io.nessus.identity.utils.HttpStatusException
+import io.nessus.identity.utils.captureCallerContext
 import io.nessus.identity.utils.http
+import io.nessus.identity.utils.httpApiError
+import io.nessus.identity.utils.withCallerContext
 import kotlinx.serialization.json.*
 
 class OAuthClient {
@@ -53,17 +57,29 @@ class OAuthClient {
     }
 
     suspend fun sendTokenRequest(endpointUrl: String, tokenRequest: TokenRequest): TokenResponse {
+        // Capture before the suspending HTTP call so caller frames survive wrapping.
+        val callerContext = captureCallerContext("sendTokenRequest caller")
         val authParams = tokenRequest.getParameters()
         log.info { "Send TokenRequest: $endpointUrl" }
-        val res = http.post(endpointUrl) {
-            contentType(ContentType.Application.FormUrlEncoded)
-            setBody(Parameters.Companion.build {
-                authParams.forEach { (k, vals) -> log.info { "  $k=$vals" }}
-                authParams.forEach { (k, vals) -> append(k, vals.first()) }
-            }.formUrlEncode())
+        return try {
+            val res = http.post(endpointUrl) {
+                contentType(ContentType.Application.FormUrlEncoded)
+                setBody(Parameters.Companion.build {
+                    authParams.forEach { (k, vals) -> log.info { "  $k=$vals" }}
+                    authParams.forEach { (k, vals) -> append(k, vals.first()) }
+                }.formUrlEncode())
+            }
+            handleApiResponse(res) as TokenResponse
+        } catch (ex: HttpStatusException) {
+            // Re-wrap with endpoint + pre-suspend caller stack; keep original as cause.
+            throw HttpStatusException(
+                ex.status,
+                "Token request failed for $endpointUrl: ${ex.message}",
+                ex
+            ).withCallerContext(callerContext)
+        } catch (t: Throwable) {
+            throw t.withCallerContext(callerContext)
         }
-        val authRes = handleApiResponse(res) as TokenResponse
-        return authRes
     }
 
     companion object {
@@ -90,7 +106,15 @@ class OAuthClient {
                 }
                 return resVal
             }
-            error("APIError[code=${res.status.value}, message=${res.bodyAsText()}]")
+            // Capture before bodyAsText suspends; prefer HttpStatusException over error()
+            // so HTTP status and caller frames stay available (Console StatusPages, etc.).
+            val callerContext = captureCallerContext("handleApiResponse caller")
+            val body = res.bodyAsText()
+            httpApiError(
+                res.status,
+                "APIError[code=${res.status.value}, message=$body]",
+                callerContext,
+            )
         }
 
         fun getContentType(res: HttpResponse): ContentType? {
